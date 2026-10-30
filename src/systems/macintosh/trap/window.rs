@@ -1224,6 +1224,7 @@ impl super::TrapDispatcher {
         let caller_port = *self.current_port;
         let wmgr_port = self.ensure_color_window_manager_port(bus);
         self.set_current_port_state(bus, cpu, wmgr_port, None);
+        self.clip_window_manager_port_above(bus, wmgr_port, window_ptr);
 
         // A color window lends its pixel map's bounds to the definition for
         // the whole callback chain; the final trampoline writes the color
@@ -1669,6 +1670,52 @@ impl super::TrapDispatcher {
         self.window_def_hit_free
             .push(answer - Self::WDEF_HIT_ANSWER_OFFSET);
         bus.read_long(answer)
+    }
+
+    /// Startside's patch: an application-WDEF window whose highlight changed is redrawn by its WDEF at the
+    /// end of the trap (HiliteWindow calls wDraw, IM I-301): SimCity's edit window kept its active title bar
+    /// behind its other windows.
+    fn note_wdef_hilite_change(&mut self, bus: &MacMemoryBus, window_ptr: u32) {
+        if self.window_uses_custom_def_proc(bus, window_ptr)
+            && self.window_visible(bus, window_ptr)
+            && !self.pending_wdef_redraws.contains(&window_ptr)
+        {
+            self.pending_wdef_redraws.push(window_ptr);
+        }
+    }
+
+    /// Startside's patch: arm wCalcRgns and wDraw for one pending window (call once A7 is popped).
+    fn arm_pending_wdef_redraw<C: CpuOps>(&mut self, cpu: &mut C, bus: &mut MacMemoryBus) {
+        while let Some(window_ptr) = self.pending_wdef_redraws.pop() {
+            if self.window_list.contains(&window_ptr) && self.window_visible(bus, window_ptr) {
+                self.pending_wdef_redraws.clear();
+                self.arm_window_def_draw(cpu, bus, window_ptr);
+                return;
+            }
+        }
+    }
+
+    /// Startside's patch: the Window Manager port's clipRgn for a WDEF call, the window's structure less the
+    /// windows in front of it (ClipAbove, IM I-295): it kept whatever an earlier drawing left, and SimCity's
+    /// title bar came back with stretches of its stripes missing.
+    fn clip_window_manager_port_above(&mut self, bus: &mut MacMemoryBus, wmgr_port: u32, window_ptr: u32) {
+        let clip = bus.read_long(wmgr_port + 28);
+        let struc = bus.read_long(window_ptr + Self::WINDOW_STRUC_RGN_OFFSET);
+        if clip == 0 || struc == 0 || Self::region_handle_rect(bus, struc).is_none() {
+            return;
+        }
+        self.write_region_boolean_op(bus, clip, struc, struc, RegionBooleanOp::Union);
+        let occluders = crate::window_manager::window_occluders(
+            self.window_list.windows().into_iter(),
+            window_ptr,
+            |front| self.window_visible(bus, front),
+        );
+        for front in occluders {
+            let front_struc = bus.read_long(front + Self::WINDOW_STRUC_RGN_OFFSET);
+            if front_struc != 0 && Self::region_handle_rect(bus, front_struc).is_some() {
+                self.write_region_boolean_op(bus, clip, clip, front_struc, RegionBooleanOp::Difference);
+            }
+        }
     }
 
     fn arm_window_def_on_create<C: CpuOps>(
@@ -3375,6 +3422,14 @@ impl super::TrapDispatcher {
 
         // portRect, visRgn, clipRgn stay in local coords — no update needed.
         let global_content = self.window_local_rect_to_global(bus, the_window, local_content_rect);
+        if self.window_uses_custom_def_proc(bus, the_window) {
+            // Startside's patch: the regions the application's WDEF computed move with the window (MoveWindow
+            // offsets them, IM I-289); the standard geometry would cut SimCity's taller frame down to a title
+            // bar, leaving its own title bar and info bar outside the window.
+            for offset in [Self::WINDOW_CONT_RGN_OFFSET, Self::WINDOW_STRUC_RGN_OFFSET] {
+                Self::offset_region(bus, bus.read_long(the_window + offset), delta_h, delta_v);
+            }
+        } else {
         let global_structure =
             self.window_structure_global_rect_for_window(bus, the_window, global_content);
         Self::write_region_handle_rect(
@@ -3387,6 +3442,7 @@ impl super::TrapDispatcher {
             bus.read_long(the_window + Self::WINDOW_STRUC_RGN_OFFSET),
             Some(global_structure),
         );
+        }
         self.refresh_window_offscreen_placement(the_window, global_content);
         if let Some(update_rect) = old_update_rect {
             Self::write_region_handle_rect(
@@ -4202,11 +4258,13 @@ impl super::TrapDispatcher {
         if old_front != 0 {
             bus.write_byte(old_front + Self::WINDOW_HILITED_OFFSET, 0x00);
             self.queue_window_activation_event(bus, old_front, false);
+            self.note_wdef_hilite_change(bus, old_front);
         }
         self.track_window_front(bus, the_window);
         self.front_window = the_window;
         self.sync_cached_front_window_render_state(bus);
         bus.write_byte(the_window + Self::WINDOW_HILITED_OFFSET, 0xFF);
+        self.note_wdef_hilite_change(bus, the_window);
         self.queue_window_activation_event(bus, the_window, true);
         self.activate_palette_for_window(bus, the_window);
         // SelectWindow/MoveWindow front a window that may have been fully
@@ -5853,6 +5911,8 @@ impl super::TrapDispatcher {
                     self.paint_newly_exposed_window(bus, cpu, the_window, old_visible, true, true);
                 }
                 if the_window != 0 {
+                    // Startside's patch: these frames are redrawn here, the highlight changes with them.
+                    self.pending_wdef_redraws.clear();
                     self.arm_frames_redrawn_bringing_forward(
                         cpu,
                         bus,
@@ -5992,7 +6052,10 @@ impl super::TrapDispatcher {
                 }
                 cpu.write_reg(Register::A7, sp + 4);
                 if arm_custom_wdef_draw {
+                    self.pending_wdef_redraws.retain(|&w| w != the_window);
                     self.arm_window_def_draw(cpu, bus, the_window);
+                } else {
+                    self.arm_pending_wdef_redraw(cpu, bus);
                 }
                 Ok(())
             }
@@ -6140,6 +6203,7 @@ impl super::TrapDispatcher {
                     self.capture_gui_frame(bus, &format!("hide_window_{:08X}", the_window));
                 }
                 cpu.write_reg(Register::A7, sp + 4);
+                self.arm_pending_wdef_redraw(cpu, bus);
                 Ok(())
             }
 
@@ -6726,16 +6790,23 @@ impl super::TrapDispatcher {
                     return Some(Ok(()));
                 };
 
-                if !Self::point_in_rect(initial_point.0, initial_point.1, hit_rect)
-                    || !self.window_tracking_button_down(bus)
-                {
-                    bus.write_word(sp + 8, 0);
+                // Startside's patch: thePt isn't read; the live mouse decides, as the ROM's tracking loop
+                // does (SimCity 1.11 pushes a pointer there, PEA, and its close boxes never closed).
+                let mouse = self.window_tracking_mouse_pos(bus);
+                let highlighted = Self::point_in_rect(mouse.0, mouse.1, hit_rect);
+                if !self.window_tracking_button_down(bus) {
+                    // Startside's patch: a click already released when the application gets to it (a busy
+                    // application at 5 MHz) is answered by where the mouse is, the ROM's WaitMouseUp loop
+                    // ending at once; its mouseUp is the loop's, as in the tracking path below.
+                    if highlighted {
+                        if let Some(index) = self.event_queue.iter().position(|event| event.what == 2) {
+                            self.event_queue.remove(index);
+                        }
+                    }
+                    bus.write_word(sp + 8, if highlighted { 0x0100 } else { 0 });
                     cpu.write_reg(Register::A7, sp + 8);
                     return Some(Ok(()));
                 }
-
-                let mouse = self.window_tracking_mouse_pos(bus);
-                let highlighted = Self::point_in_rect(mouse.0, mouse.1, hit_rect);
                 if highlighted {
                     self.toggle_standard_go_away_highlight(bus, highlight_rect);
                 }
@@ -7348,8 +7419,10 @@ impl super::TrapDispatcher {
                     // HiliteWindow is documented as "makes the window
                     // active or inactive" (a visible state change).
                     self.draw_single_window_chrome_inline(bus, the_window, f_hilite);
+                    self.note_wdef_hilite_change(bus, the_window);
                 }
                 cpu.write_reg(Register::A7, sp + 6);
+                self.arm_pending_wdef_redraw(cpu, bus);
                 Ok(())
             }
 
