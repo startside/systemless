@@ -2180,6 +2180,11 @@ pub struct TrapDispatcher {
     pub menu_bar_clips_windows: bool,
     /// Startside's patch: the guest has called DrawMenuBar.
     pub(crate) menu_bar_drawn_by_guest: bool,
+    /// Startside's patch: true, AddResMenu('DRVR') adds nothing: a disk's own
+    /// System file opened beneath the application doesn't put its desk
+    /// accessories in the Apple menu (they ran half-working, and broke the
+    /// application's own clicks).
+    pub desk_accessories_hidden: bool,
     /// Sound Manager state (channels, playback buffers).
     pub(crate) sound_manager: SharedProcessSoundManager,
     /// Menus loaded from MENU resources, in order of insertion
@@ -4581,6 +4586,7 @@ impl TrapDispatcher {
             menu_bar_redrawn_each_frame: true,
             menu_bar_clips_windows: true,
             menu_bar_drawn_by_guest: false,
+            desk_accessories_hidden: false,
             sound_manager: SharedProcessSoundManager::default(),
             menus: Vec::new(),
             menu_tracking,
