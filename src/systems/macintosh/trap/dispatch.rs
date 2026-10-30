@@ -1762,6 +1762,10 @@ pub struct TrapDispatcher {
     pub(crate) frame_redraw_stub_free: Vec<u32>,
     pub(crate) frame_redraw_trampoline_free: Vec<u32>,
     pub(crate) frame_redraw_clip_free: Vec<u32>,
+    /// Startside's patch: the code FindWindow runs to ask an application WDEF its wHit (see window.rs).
+    pub(crate) find_window_hit_stub: u32,
+    /// Startside's patch: application-WDEF windows whose highlight changed, to redraw with wDraw at the trap's end.
+    pub(crate) pending_wdef_redraws: Vec<u32>,
     /// Address of the lazily-allocated trampoline template used by the
     /// Control Manager to call a guest CDEF procedure.
     pub(crate) control_def_trampoline: u32,
@@ -4430,6 +4434,8 @@ impl TrapDispatcher {
             frame_redraw_stub_free: Vec::new(),
             frame_redraw_trampoline_free: Vec::new(),
             frame_redraw_clip_free: Vec::new(),
+            find_window_hit_stub: 0,
+            pending_wdef_redraws: Vec::new(),
             control_def_trampoline: 0,
             control_def_trampoline_chain: Vec::new(),
             control_callback_stack: Vec::new(),
