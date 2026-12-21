@@ -113,6 +113,8 @@ pub(super) struct RegionMembershipCache {
 pub(super) use crate::quickdraw::raster::region_rows::RegionBooleanOp;
 
 pub(super) const REGION_HEADER_SIZE: u32 = 10;
+/// Offset of rgnSave in a GrafPort and a CGrafPort (Inside Macintosh Volume I, I-148).
+const GRAF_PORT_RGN_SAVE_OFFSET: u32 = 96;
 const REGION_STOP: i16 = i16::MAX;
 const PALETTE_HEADER_SIZE: u32 = 16;
 const PALETTE_COLOR_INFO_SIZE: u32 = 16;
@@ -1867,7 +1869,7 @@ impl super::TrapDispatcher {
                         rec.vertices.push((v, h));
                     }
                 } else {
-                    self.record_region_line(v0, h0, v, h);
+                    self.record_region_line(bus, v0, h0, v, h);
                     if let Err(e) = self.draw_line(cpu, bus, h0, v0, h, v) {
                         return Some(Err(e));
                     }
@@ -1896,7 +1898,7 @@ impl super::TrapDispatcher {
                         rec.vertices.push((v1, h1));
                     }
                 } else {
-                    self.record_region_line(v0, h0, v1, h1);
+                    self.record_region_line(bus, v0, h0, v1, h1);
                     if let Err(e) = self.draw_line(cpu, bus, h0, v0, h1, v1) {
                         return Some(Err(e));
                     }
@@ -2912,7 +2914,7 @@ impl super::TrapDispatcher {
                     pict::recording_push_rect(commands, 0x0030, (r.top, r.left, r.bottom, r.right));
                     return Some(Ok(()));
                 }
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 self.draw_rect(cpu, bus, &r, ShapeOp::Frame);
@@ -2930,7 +2932,7 @@ impl super::TrapDispatcher {
                     pict::recording_push_rect(commands, 0x0031, (r.top, r.left, r.bottom, r.right));
                     return Some(Ok(()));
                 }
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 self.draw_rect(cpu, bus, &r, ShapeOp::Paint);
@@ -2983,7 +2985,7 @@ impl super::TrapDispatcher {
                         r.top, r.left, r.bottom, r.right, port, port_base, self.screen_mode.0,
                     );
                 }
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 self.draw_rect(cpu, bus, &r, ShapeOp::Erase);
@@ -2997,7 +2999,7 @@ impl super::TrapDispatcher {
                 let rect_ptr = bus.read_long(sp);
                 cpu.write_reg(Register::A7, sp + 4);
                 let r = read_rect(bus, rect_ptr);
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 self.draw_rect(cpu, bus, &r, ShapeOp::Invert);
@@ -3015,7 +3017,7 @@ impl super::TrapDispatcher {
                 let rect_ptr = bus.read_long(sp + 4);
                 cpu.write_reg(Register::A7, sp + 8);
                 let r = read_rect(bus, rect_ptr);
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 let mut pat = [0u8; 8];
@@ -3068,7 +3070,7 @@ impl super::TrapDispatcher {
                     .into_iter()
                     .map(|(left, right)| (r.left + left, r.left + right))
                     .collect::<Vec<_>>();
-                if self.extend_recording_region_from_spans(r.top, &spans) && self.pn_vis < 0 {
+                if self.extend_recording_region_from_spans(bus, r.top, &spans) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 self.draw_oval(cpu, bus, &r, ShapeOp::Frame);
@@ -3084,7 +3086,7 @@ impl super::TrapDispatcher {
                 let rect_ptr = bus.read_long(sp);
                 cpu.write_reg(Register::A7, sp + 4);
                 let r = read_rect(bus, rect_ptr);
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 self.draw_oval(cpu, bus, &r, ShapeOp::Paint);
@@ -3100,7 +3102,7 @@ impl super::TrapDispatcher {
                 let rect_ptr = bus.read_long(sp);
                 cpu.write_reg(Register::A7, sp + 4);
                 let r = read_rect(bus, rect_ptr);
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 self.draw_oval(cpu, bus, &r, ShapeOp::Erase);
@@ -3116,7 +3118,7 @@ impl super::TrapDispatcher {
                 let rect_ptr = bus.read_long(sp);
                 cpu.write_reg(Register::A7, sp + 4);
                 let r = read_rect(bus, rect_ptr);
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 self.draw_oval(cpu, bus, &r, ShapeOp::Invert);
@@ -3133,7 +3135,7 @@ impl super::TrapDispatcher {
                 let rect_ptr = bus.read_long(sp + 4);
                 cpu.write_reg(Register::A7, sp + 8);
                 let r = read_rect(bus, rect_ptr);
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 let mut pat = [0u8; 8];
@@ -3171,7 +3173,7 @@ impl super::TrapDispatcher {
                     return Some(Ok(()));
                 }
                 let spans = Self::compute_rrect_spans(&r, oval_width, oval_height);
-                if self.extend_recording_region_from_spans(r.top, &spans) && self.pn_vis < 0 {
+                if self.extend_recording_region_from_spans(bus, r.top, &spans) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 self.draw_round_rect(cpu, bus, &r, oval_width, oval_height, ShapeOp::Frame);
@@ -3202,7 +3204,7 @@ impl super::TrapDispatcher {
                     );
                     return Some(Ok(()));
                 }
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 self.draw_round_rect(cpu, bus, &r, oval_width, oval_height, ShapeOp::Paint);
@@ -3223,7 +3225,7 @@ impl super::TrapDispatcher {
                 let rect_ptr = bus.read_long(sp + 4);
                 cpu.write_reg(Register::A7, sp + 8);
                 let r = read_rect(bus, rect_ptr);
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 self.draw_round_rect(cpu, bus, &r, oval_width, oval_height, ShapeOp::Erase);
@@ -3244,7 +3246,7 @@ impl super::TrapDispatcher {
                 let rect_ptr = bus.read_long(sp + 4);
                 cpu.write_reg(Register::A7, sp + 8);
                 let r = read_rect(bus, rect_ptr);
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 self.draw_round_rect(cpu, bus, &r, oval_width, oval_height, ShapeOp::Invert);
@@ -3266,7 +3268,7 @@ impl super::TrapDispatcher {
                 let rect_ptr = bus.read_long(sp + 8);
                 cpu.write_reg(Register::A7, sp + 12);
                 let r = read_rect(bus, rect_ptr);
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 let mut pat = [0u8; 8];
@@ -8545,7 +8547,7 @@ impl super::TrapDispatcher {
                 let rect_ptr = bus.read_long(sp + 4);
                 cpu.write_reg(Register::A7, sp + 8);
                 let r = read_rect(bus, rect_ptr);
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 self.draw_arc(cpu, bus, &r, start_angle, arc_angle, ShapeOp::Frame);
@@ -8565,7 +8567,7 @@ impl super::TrapDispatcher {
                 let rect_ptr = bus.read_long(sp + 4);
                 cpu.write_reg(Register::A7, sp + 8);
                 let r = read_rect(bus, rect_ptr);
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 self.draw_arc(cpu, bus, &r, start_angle, arc_angle, ShapeOp::Paint);
@@ -8585,7 +8587,7 @@ impl super::TrapDispatcher {
                 let rect_ptr = bus.read_long(sp + 4);
                 cpu.write_reg(Register::A7, sp + 8);
                 let r = read_rect(bus, rect_ptr);
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 self.draw_arc(cpu, bus, &r, start_angle, arc_angle, ShapeOp::Erase);
@@ -8605,7 +8607,7 @@ impl super::TrapDispatcher {
                 let rect_ptr = bus.read_long(sp + 4);
                 cpu.write_reg(Register::A7, sp + 8);
                 let r = read_rect(bus, rect_ptr);
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 self.draw_arc(cpu, bus, &r, start_angle, arc_angle, ShapeOp::Invert);
@@ -8631,7 +8633,7 @@ impl super::TrapDispatcher {
                 let rect_ptr = bus.read_long(sp + 8);
                 cpu.write_reg(Register::A7, sp + 12);
                 let r = read_rect(bus, rect_ptr);
-                if self.extend_recording_region(r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
+                if self.extend_recording_region(bus, r.top, r.left, r.bottom, r.right) && self.pn_vis < 0 {
                     return Some(Ok(()));
                 }
                 let mut pat = [0u8; 8];
@@ -10752,8 +10754,27 @@ impl super::TrapDispatcher {
             // Imaging With QuickDraw 1994, 3-87
             // Begins recording line and framed-shape outlines into a region;
             // Hide the pen while recording; callers may show it again.
+            // The save handle goes in the port's rgnSave field: collection
+            // follows that field (see region_recording_active).
             (true, 0x0DA) => {
-                self.recording_region = Some(super::dispatch::RegionRecording::default());
+                let port = *self.current_port;
+                let save_port = if port != 0 && self.port_allows_draw_state_memory_sync(bus, port) {
+                    if self.region_save_handle == 0 {
+                        let ptr = bus.alloc(10);
+                        bus.write_word(ptr, 10);
+                        let handle = bus.alloc(4);
+                        bus.write_long(handle, ptr);
+                        self.region_save_handle = handle;
+                    }
+                    bus.write_long(port + GRAF_PORT_RGN_SAVE_OFFSET, self.region_save_handle);
+                    port
+                } else {
+                    0
+                };
+                self.recording_region = Some(super::dispatch::RegionRecording {
+                    save_port,
+                    ..Default::default()
+                });
                 self.pn_vis -= 1;
                 self.sync_current_port_draw_state(bus);
                 Ok(())
@@ -10770,6 +10791,9 @@ impl super::TrapDispatcher {
                 let dst_handle = bus.read_long(sp);
                 cpu.write_reg(Register::A7, sp + 4);
                 if let Some(recording) = self.recording_region.take() {
+                    if recording.save_port != 0 {
+                        bus.write_long(recording.save_port + GRAF_PORT_RGN_SAVE_OFFSET, 0);
+                    }
                     self.pn_vis += 1;
                     self.sync_current_port_draw_state(bus);
                     if dst_handle != 0 {
@@ -16189,29 +16213,61 @@ impl super::TrapDispatcher {
         Self::extend_recording_bbox(recording, top, left, bottom, right);
     }
 
+    /// Whether drawing in the current port is collected into the open region.
+    ///
+    /// OpenRgn stores its save handle in the current port's rgnSave field
+    /// (Imaging With QuickDraw 1994, 3-88), and QuickDraw collects lines and
+    /// framed shapes while that field is not NIL. An application can
+    /// therefore pause collection by clearing rgnSave and resume it by
+    /// putting the handle back. MacPaint 1.3's filled polygon does: it draws
+    /// each side twice between OpenRgn and CloseRgn, the second time with
+    /// rgnSave cleared. A port whose memory is not mirrored keeps collecting
+    /// for the whole OpenRgn..CloseRgn span.
+    pub(crate) fn region_recording_active(&self, bus: &MacMemoryBus) -> bool {
+        if self.recording_region.is_none() {
+            return false;
+        }
+        let port = *self.current_port;
+        if port == 0 || !self.port_allows_draw_state_memory_sync(bus, port) {
+            return true;
+        }
+        bus.read_long(port + GRAF_PORT_RGN_SAVE_OFFSET) != 0
+    }
+
     /// While OpenRgn..CloseRgn is in progress, rectangular drawing
     /// primitives contribute their mathematical boundary and skip the actual
     /// framebuffer write. Returns true if recording is active.
     pub(crate) fn extend_recording_region(
         &mut self,
+        bus: &MacMemoryBus,
         top: i16,
         left: i16,
         bottom: i16,
         right: i16,
     ) -> bool {
-        if let Some(recording) = self.recording_region.as_mut() {
-            Self::record_region_rect_boundary(recording, top, left, bottom, right);
-            true
-        } else {
-            false
+        if !self.region_recording_active(bus) {
+            return false;
         }
+        let Some(recording) = self.recording_region.as_mut() else {
+            return false;
+        };
+        Self::record_region_rect_boundary(recording, top, left, bottom, right);
+        true
     }
 
     /// Add exact scanline boundaries for a framed QuickDraw shape to the
     /// active region. Each span is recorded as a one-row closed loop, which
     /// preserves QuickDraw's even-odd boundary organization while avoiding a
     /// lossy bounding-box substitution for curved shapes.
-    fn extend_recording_region_from_spans(&mut self, top: i16, spans: &[(i16, i16)]) -> bool {
+    fn extend_recording_region_from_spans(
+        &mut self,
+        bus: &MacMemoryBus,
+        top: i16,
+        spans: &[(i16, i16)],
+    ) -> bool {
+        if !self.region_recording_active(bus) {
+            return false;
+        }
         let Some(recording) = self.recording_region.as_mut() else {
             return false;
         };
@@ -16228,14 +16284,23 @@ impl super::TrapDispatcher {
         true
     }
 
-    pub(crate) fn record_region_line(&mut self, v0: i16, h0: i16, v1: i16, h1: i16) -> bool {
-        if let Some(recording) = self.recording_region.as_mut() {
-            recording.outline_segments.push(((v0, h0), (v1, h1)));
-            Self::extend_recording_bbox(recording, v0.min(v1), h0.min(h1), v0.max(v1), h0.max(h1));
-            true
-        } else {
-            false
+    pub(crate) fn record_region_line(
+        &mut self,
+        bus: &MacMemoryBus,
+        v0: i16,
+        h0: i16,
+        v1: i16,
+        h1: i16,
+    ) -> bool {
+        if !self.region_recording_active(bus) {
+            return false;
         }
+        let Some(recording) = self.recording_region.as_mut() else {
+            return false;
+        };
+        recording.outline_segments.push(((v0, h0), (v1, h1)));
+        Self::extend_recording_bbox(recording, v0.min(v1), h0.min(h1), v0.max(v1), h0.max(h1));
+        true
     }
 
     /// Dereference a PolyHandle and add its actual boundary to the open
@@ -16249,7 +16314,7 @@ impl super::TrapDispatcher {
         bus: &mut MacMemoryBus,
         poly_handle: u32,
     ) -> bool {
-        if self.recording_region.is_none() {
+        if !self.region_recording_active(bus) {
             return false;
         }
         if poly_handle == 0 {
@@ -16292,7 +16357,7 @@ impl super::TrapDispatcher {
         bus: &mut MacMemoryBus,
         rgn_handle: u32,
     ) -> bool {
-        if self.recording_region.is_none() {
+        if !self.region_recording_active(bus) {
             return false;
         }
         let Some((top, left, bottom, right)) = Self::region_bbox(bus, rgn_handle) else {
@@ -16344,6 +16409,7 @@ impl super::TrapDispatcher {
         self.quickdraw_hilite_colors
             .remove_quickdraw_hilite_color(port);
         self.port_draw_states.insert(port, PortDrawState::default());
+        self.port_pen_patterns_written.remove(&port);
     }
 
     /// Allocate the main GDevice in guest memory if not yet done.
@@ -19267,6 +19333,7 @@ impl super::TrapDispatcher {
             self.manual_cport_screen_witness.clear();
         }
         self.port_draw_states.remove(&port);
+        self.port_pen_patterns_written.remove(&port);
         self.resolved_port_color_fields.remove(&port);
         self.quickdraw_op_colors.remove_quickdraw_op_color(port);
         self.quickdraw_hilite_colors
@@ -19621,6 +19688,7 @@ impl super::TrapDispatcher {
         for (i, byte) in snapshot.port_state_bytes.iter().copied().enumerate() {
             bus.write_byte(snapshot.port + 32 + i as u32, byte);
         }
+        self.note_port_pen_pattern_written(bus, snapshot.port);
         // The saved fgColor/bgColor words and their interpretation must travel
         // together. A user-item callback can resolve a legacy blackColor (33)
         // into a pixel; retaining that flag after restoring 33 would draw CLUT
@@ -19679,6 +19747,22 @@ impl super::TrapDispatcher {
             self.pn_size = state.pn_size;
             self.pn_mode = state.pn_mode;
             self.pn_pat = state.pn_pat;
+            // An application may store a pattern in thePort^.pnPat itself
+            // instead of calling PenPat: MacPaint 1.3 does for its selection
+            // rectangle, a new pattern each tick, then FrameRect. The port
+            // record is QuickDraw's pen (Inside Macintosh Volume I, I-150),
+            // so bytes that changed since they were last seen here win, and
+            // become what the port is known to hold.
+            if let Some(known) = self.port_pen_patterns_written.get(&port).copied() {
+                let stored = Self::classic_port_pen_pattern(bus, port);
+                if stored != known {
+                    self.pn_pat = stored;
+                    self.port_pen_patterns_written.insert(port, stored);
+                    if let Some(cached) = self.port_draw_states.get_mut(&port) {
+                        cached.pn_pat = stored;
+                    }
+                }
+            }
             self.pn_vis = state.pn_vis;
             self.tx_font = bus.read_word(port + 68) as i16;
             self.tx_face = decode_text_face_style(bus.read_word(port + 70));
@@ -20174,6 +20258,28 @@ impl super::TrapDispatcher {
         let state = self.current_draw_state();
         self.port_draw_states.insert(*self.current_port, state);
         self.sync_port_draw_state(bus, *self.current_port);
+        self.note_port_pen_pattern_written(bus, *self.current_port);
+    }
+
+    fn classic_port_pen_pattern(bus: &MacMemoryBus, port: u32) -> [u8; 8] {
+        let mut pattern = [0u8; 8];
+        for (i, byte) in pattern.iter_mut().enumerate() {
+            *byte = bus.read_byte(port + 58 + i as u32);
+        }
+        pattern
+    }
+
+    /// Remember the pnPat bytes a classic GrafPort holds once its pen state
+    /// has been written to guest memory (see `load_port_draw_state`).
+    fn note_port_pen_pattern_written(&mut self, bus: &MacMemoryBus, port: u32) {
+        if port == 0
+            || !self.port_allows_draw_state_memory_sync(bus, port)
+            || (bus.read_word(port + 6) & 0xC000) == 0xC000
+        {
+            return;
+        }
+        let stored = Self::classic_port_pen_pattern(bus, port);
+        self.port_pen_patterns_written.insert(port, stored);
     }
 
     pub(super) fn resolve_current_port_color_pixels(

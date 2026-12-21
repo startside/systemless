@@ -1290,6 +1290,9 @@ pub(crate) struct RegionRecording {
     pub filled_rows: BTreeMap<i16, Vec<i16>>,
     /// Mathematical bounds of all recorded input geometry.
     pub bbox: Option<(i16, i16, i16, i16)>,
+    /// Port whose rgnSave field OpenRgn set, or 0 when the port's memory is
+    /// not mirrored. CloseRgn clears the field again.
+    pub save_port: u32,
 }
 
 /// Small LRU cache for Color Manager inverse-table payloads.
@@ -1904,6 +1907,11 @@ pub struct TrapDispatcher {
     /// InitAllPacks for it (no arguments; GetIndString otherwise), and TextFace reads the style in the low
     /// byte of its word, as the Pascal of 1984 pushed it.
     pub(crate) pre_multifinder_app: bool,
+    /// Startside's patch: true, AddResMenu('DRVR') adds nothing: a disk's own
+    /// System file opened beneath the application doesn't put its desk
+    /// accessories in the Apple menu (they ran half-working, and broke the
+    /// application's own clicks).
+    pub desk_accessories_hidden: bool,
     /// Sound Manager state (channels, playback buffers).
     pub(crate) sound_manager: SharedProcessSoundManager,
     /// Menus loaded from MENU resources, in order of insertion
@@ -2143,6 +2151,10 @@ pub struct TrapDispatcher {
     pub(crate) process_quickdraw_port_state_attached: bool,
     /// Per-port pen/color/text state restored by SetPort and SetGWorld.
     pub(crate) port_draw_states: FastHashMap<u32, PortDrawState>,
+    /// The pnPat bytes each classic GrafPort was last known to hold: written
+    /// there with its pen state, or read back since. A port whose bytes
+    /// differ had its pnPat stored directly by the application.
+    pub(crate) port_pen_patterns_written: FastHashMap<u32, [u8; 8]>,
     /// Bit 0/1 mark CGrafPort fgColor/bkColor fields that QuickDraw has
     /// resolved through a color-setting call. Once resolved, guest writes to
     /// those indexed pixel fields remain authoritative for drawing.
@@ -2179,6 +2191,8 @@ pub struct TrapDispatcher {
     pub(crate) recording_polygon: Option<PolygonRecording>,
     /// Region recording state. Set by OpenRgn, consumed by CloseRgn.
     pub(crate) recording_region: Option<RegionRecording>,
+    /// Handle OpenRgn stores in the port's rgnSave field, allocated on first use.
+    pub(crate) region_save_handle: u32,
     /// Screen mode: (screen_base, row_bytes, width, height, pixel_size)
     /// Defaults to 800x600 8bpp.
     pub screen_mode: (u32, u32, u16, u16, u16),
@@ -4094,6 +4108,7 @@ impl TrapDispatcher {
             menu_bar_clips_windows: true,
             menu_bar_drawn_by_guest: false,
             pre_multifinder_app: false,
+            desk_accessories_hidden: false,
             sound_manager: SharedProcessSoundManager::default(),
             menus: Vec::new(),
             menu_tracking,
@@ -4193,6 +4208,7 @@ impl TrapDispatcher {
             quickdraw_hilite_colors: SharedProcessQuickDrawHiliteColors::default(),
             process_quickdraw_port_state_attached: false,
             port_draw_states: HashMap::default(),
+            port_pen_patterns_written: HashMap::default(),
             resolved_port_color_fields: HashMap::default(),
             gworld_devices: HashMap::default(),
             disposed_gworld_portbits: HashMap::default(),
@@ -4203,6 +4219,7 @@ impl TrapDispatcher {
             manual_cport_screen_witness: Vec::new(),
             recording_polygon: None,
             recording_region: None,
+            region_save_handle: 0,
             screen_mode: {
                 let profile = reference_machine_profile();
                 (
