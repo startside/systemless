@@ -4713,6 +4713,13 @@ impl FixtureRunner {
         // impossible. Lemmings uses that exact sequence for its nuke control.
         self.bus
             .write_long(addr::DOUBLE_TIME, DEFAULT_DOUBLE_TIME_TICKS);
+        // CaretTime ($02F4): ticks between caret blinks, as the PowerPC side
+        // sets it. Left at zero, an application blinking its own caret from
+        // it (MacPaint's text tool) blinks it on every pass.
+        self.bus.write_long(
+            addr::CARET_TIME,
+            crate::text_edit::DEFAULT_CARET_TIME_TICKS,
+        );
         self.bus.write_word(
             addr::KEY_THRESH,
             crate::memory::globals::DEFAULT_AUTO_KEY_THRESHOLD_TICKS,
@@ -5505,6 +5512,13 @@ impl FixtureRunner {
         );
         self.bus
             .write_long(addr::DOUBLE_TIME, DEFAULT_DOUBLE_TIME_TICKS);
+        // CaretTime ($02F4): ticks between caret blinks, as the PowerPC side
+        // sets it. Left at zero, an application blinking its own caret from
+        // it (MacPaint's text tool) blinks it on every pass.
+        self.bus.write_long(
+            addr::CARET_TIME,
+            crate::text_edit::DEFAULT_CARET_TIME_TICKS,
+        );
         self.bus.write_word(
             addr::KEY_THRESH,
             crate::memory::globals::DEFAULT_AUTO_KEY_THRESHOLD_TICKS,
