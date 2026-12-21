@@ -1785,6 +1785,13 @@ pub struct TrapDispatcher {
     /// Startside's patch: counts writes to the virtual disk (a file's data or resources, a file removed), so an
     /// embedder can look for changed files only when something was written.
     pub(crate) vfs_write_generation: u64,
+    /// Startside's patch: the code FindWindow runs to ask an application WDEF its wHit (see window.rs).
+    pub(crate) find_window_hit_stub: u32,
+    /// Startside's patch: application-WDEF windows whose highlight changed, to redraw with wDraw at the trap's end.
+    pub(crate) pending_wdef_redraws: Vec<u32>,
+    /// Startside's patch: the next TextEdit redraw erases only the rows its lines take, not the whole viewRect
+    /// (caret blinks and activation, which on a Macintosh only invert the caret or the selection).
+    pub(crate) te_erase_text_rows_only: bool,
     /// Address of the lazily-allocated trampoline template used by the
     /// Control Manager to call a guest CDEF procedure.
     pub(crate) control_def_trampoline: u32,
@@ -3537,6 +3544,25 @@ impl TrapDispatcher {
         256u32.saturating_add(pixels.saturating_mul(per_pixel))
     }
 
+    /// Startside's patch: the time a FrameRect, PaintRect, EraseRect, InvertRect or FillRect takes, as the blits'
+    /// cost above (the call, then the pixels it covers, eight a step as a 1-bit fill writes them). They cost a
+    /// trap's 4 before: SimCity's zoning tools draw and erase their square with patXor FrameRects in a loop that ran
+    /// some 800 times a tick, each draw host work, 6 frames a second while the pointer was over the map.
+    pub(crate) fn shape_rect_tick_cost(width: u32, height: u32, frame_pen: Option<(u32, u32)>) -> u32 {
+        if width == 0 || height == 0 {
+            return 0;
+        }
+        let pixels = match frame_pen {
+            Some((pen_h, pen_w)) => {
+                let rows = pen_h.min(height / 2 + 1).saturating_mul(2).min(height);
+                let cols = pen_w.min(width / 2 + 1).saturating_mul(2).min(width);
+                rows.saturating_mul(width).saturating_add(cols.saturating_mul(height - rows))
+            }
+            None => width.saturating_mul(height),
+        };
+        256u32.saturating_add(pixels / 8)
+    }
+
     pub(crate) fn draw_picture_tick_cost(width: u32, height: u32, picture_bytes: u32) -> u32 {
         let pixels = width.saturating_mul(height);
         if pixels == 0 && picture_bytes == 0 {
@@ -4476,6 +4502,9 @@ impl TrapDispatcher {
             frame_redraw_trampoline_free: Vec::new(),
             frame_redraw_clip_free: Vec::new(),
             vfs_write_generation: 0,
+            find_window_hit_stub: 0,
+            pending_wdef_redraws: Vec::new(),
+            te_erase_text_rows_only: false,
             control_def_trampoline: 0,
             control_def_trampoline_chain: Vec::new(),
             control_callback_stack: Vec::new(),
