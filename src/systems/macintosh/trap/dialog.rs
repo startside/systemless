@@ -574,6 +574,21 @@ impl super::TrapDispatcher {
         "..##....##..",
         "....####....",
     ];
+    /// Startside's patch: a radio button held down, its circle drawn two pixels thick (as a checkbox's box).
+    const CLASSIC_RADIO_PRESSED_12: [&'static str; 12] = [
+        "....####....",
+        "..########..",
+        ".###....###.",
+        ".##......##.",
+        "##........##",
+        "##........##",
+        "##........##",
+        "##........##",
+        ".##......##.",
+        ".###....###.",
+        "..########..",
+        "....####....",
+    ];
     const CLASSIC_RADIO_DOT_12: [&'static str; 12] = [
         "............",
         "............",
@@ -4251,7 +4266,7 @@ impl super::TrapDispatcher {
             .as_ref()
             .is_some_and(|tracking| tracking.active_button.is_some())
         {
-            self.handle_dialog_button_tracking(bus);
+            self.handle_dialog_button_tracking(cpu, bus);
             return;
         }
 
@@ -4376,6 +4391,7 @@ impl super::TrapDispatcher {
                         title: item.text.clone(),
                         is_default,
                         highlighted: true,
+                        mark: None,
                     });
                 } else {
                     self.start_dialog_button_flash(
@@ -9118,6 +9134,46 @@ impl super::TrapDispatcher {
         }
     }
 
+    /// Startside's patch: where a checkbox's or radio button's 12-pixel mark is, for its item's screen rect (as
+    /// `draw_checkbox_state` and `draw_radio_state` place it).
+    pub(crate) fn dialog_mark_screen_rect(item_rect: (i16, i16, i16, i16)) -> (i16, i16, i16, i16) {
+        let (top, left, bottom, _) = item_rect;
+        let size = Self::STANDARD_CONTROL_MARK_SIZE;
+        let mark_top = top + (bottom - top - size) / 2;
+        let mark_left = left + Self::STANDARD_CONTROL_MARK_LEFT_INSET;
+        (mark_top, mark_left, mark_top + size, mark_left + size)
+    }
+
+    /// Startside's patch: a checkbox or radio button held down with the pointer inside it (TrackControl's
+    /// inCheckBox, IM I-323): its box or circle drawn two pixels thick, the System's pressed look. Drawn over the
+    /// mark as it is; the caller puts the saved mark back to undo it.
+    pub(crate) fn draw_dialog_mark_pressed(
+        &self,
+        bus: &mut MacMemoryBus,
+        item_rect: (i16, i16, i16, i16),
+        base_type: u8,
+    ) {
+        let (top, left, bottom, right) = Self::dialog_mark_screen_rect(item_rect);
+        if base_type == DIALOG_ITEM_RADIO {
+            let (screen_base, row_bytes, screen_width, screen_height, pixel_size) =
+                self.get_screen_params();
+            self.draw_control_mask_12(
+                bus,
+                screen_base,
+                row_bytes,
+                pixel_size,
+                screen_width,
+                screen_height,
+                left,
+                top,
+                &Self::CLASSIC_RADIO_PRESSED_12,
+            );
+        } else {
+            self.draw_rect_border(bus, top, left, bottom, right);
+            self.draw_rect_border(bus, top + 1, left + 1, bottom - 1, right - 1);
+        }
+    }
+
     fn draw_control_mask_12(
         &self,
         bus: &mut MacMemoryBus,
@@ -10716,7 +10772,7 @@ impl super::TrapDispatcher {
             .then(|| mouse_down.clone());
     }
 
-    fn dialog_item_screen_rect(
+    pub(crate) fn dialog_item_screen_rect(
         bounds: (i16, i16, i16, i16),
         rect: (i16, i16, i16, i16),
     ) -> (i16, i16, i16, i16) {
@@ -10944,7 +11000,7 @@ impl super::TrapDispatcher {
         cpu.write_reg(Register::A7, saved.stack_ptr + 8);
     }
 
-    pub(crate) fn handle_dialog_button_tracking(&mut self, bus: &mut MacMemoryBus) {
+    pub(crate) fn handle_dialog_button_tracking<C: CpuOps>(&mut self, cpu: &mut C, bus: &mut MacMemoryBus) {
         let Some((
             dialog_ptr,
             bounds,
@@ -10955,6 +11011,7 @@ impl super::TrapDispatcher {
             is_default,
             highlighted,
             item_type,
+            mark,
         )) = self.dialog_tracking.as_ref().and_then(|tracking| {
             tracking.active_button.as_ref().map(|button| {
                 (
@@ -10971,6 +11028,7 @@ impl super::TrapDispatcher {
                         .get(button.item_no.saturating_sub(1) as usize)
                         .map(|item| item.item_type)
                         .unwrap_or(4),
+                    button.mark.clone(),
                 )
             })
         })
@@ -10981,6 +11039,80 @@ impl super::TrapDispatcher {
         let (top, left, bottom, right) = Self::dialog_item_screen_rect(bounds, rect);
         let (mouse_v, mouse_h) = self.input_state.mouse_position();
         let inside = mouse_v >= top && mouse_v < bottom && mouse_h >= left && mouse_h < right;
+
+        // Startside's patch: a checkbox or radio button held down (`mark`) is drawn pressed while the pointer is
+        // inside it, and ModalDialog returns it only when the button comes up inside it (IM I-415, TrackControl).
+        if let Some(mark) = mark {
+            let item_rect = (top, left, bottom, right);
+            let mark_rect = Self::dialog_mark_screen_rect(item_rect);
+            if self.input_state.mouse_button_pressed() {
+                if inside != highlighted {
+                    if inside {
+                        self.draw_dialog_mark_pressed(bus, item_rect, dialog_item_base_type(item_type));
+                    } else {
+                        self.restore_dialog_pixels(bus, mark_rect, &mark);
+                    }
+                    if let Some(button) = self
+                        .dialog_tracking
+                        .as_mut()
+                        .and_then(|tracking| tracking.active_button.as_mut())
+                    {
+                        button.highlighted = inside;
+                    }
+                }
+                return;
+            }
+            if highlighted {
+                self.restore_dialog_pixels(bus, mark_rect, &mark);
+            }
+            self.consume_or_retain_dialog_mouse_up(&mouse_down);
+            if let Some(t) = self.dialog_tracking.as_mut() {
+                t.active_button = None;
+            }
+            if !inside {
+                self.record_modal_dialog_input_trace(
+                    "release",
+                    dialog_ptr,
+                    bounds,
+                    item_no,
+                    Some(item_type),
+                    Some(false),
+                    "pending",
+                    "mark_no_selection",
+                );
+                return;
+            }
+            // As a click returns a checkbox at once (the dialog stays up, the application changes its value).
+            let (dlg_ptr, edit_item, edit_text, items) = {
+                let tracking = self.dialog_tracking.as_mut().unwrap();
+                Self::sync_tracking_active_edit_item(tracking);
+                (
+                    tracking.dialog_ptr,
+                    tracking.edit_item,
+                    tracking.edit_text.clone(),
+                    tracking.items.clone(),
+                )
+            };
+            self.flush_dialog_edit_item_texts(bus, dlg_ptr, &items, edit_item, &edit_text);
+            let saved = self.dialog_tracking.take().unwrap();
+            self.persist_visible_dialog_snapshot(bus, &saved);
+            self.dialog_saved_pixels.insert(saved.dialog_ptr, saved.saved_pixels);
+            if saved.item_hit_ptr != 0 {
+                bus.write_word(saved.item_hit_ptr, item_no as u16);
+            }
+            self.record_modal_dialog_input_trace(
+                "release",
+                dialog_ptr,
+                bounds,
+                item_no,
+                Some(item_type),
+                Some(true),
+                "returned",
+                "mark_item_hit_retained",
+            );
+            cpu.write_reg(Register::A7, saved.stack_ptr + 8);
+            return;
+        }
 
         if self.input_state.mouse_button_pressed() {
             if inside != highlighted {
@@ -11647,7 +11779,10 @@ impl super::TrapDispatcher {
                 // return canonical TRUE as 1. Writing a word-sized -1 here
                 // both gives exact-value callers 0xFF and overwrites the
                 // adjacent stack byte.
-                bus.write_byte(sp + 4, if result { 1 } else { 0 });
+                // Startside's patch: the whole two-byte result slot, TRUE as $0100 (its low byte 0): MacWrite 1.1
+                // tests it with TST.W after a SUBQ that leaves its low byte as it was, and took every event for
+                // its Find dialog (never opened): no typing, no ruler.
+                bus.write_word(sp + 4, if result { 0x0100 } else { 0 });
                 cpu.write_reg(Register::A7, sp + 4);
                 Ok(())
             }
@@ -11938,7 +12073,8 @@ impl super::TrapDispatcher {
 
                 // DialogSelect shares IsDialogEvent's one-byte Pascal
                 // Boolean ABI: canonical TRUE is 1, not a word-sized -1.
-                bus.write_byte(sp + 12, if result { 1 } else { 0 });
+                // Startside's patch: the whole slot, as IsDialogEvent's.
+                bus.write_word(sp + 12, if result { 0x0100 } else { 0 });
                 cpu.write_reg(Register::A7, sp + 12);
                 Ok(())
             }
@@ -12567,7 +12703,7 @@ impl super::TrapDispatcher {
 
                 if let Some(ref tracking) = self.dialog_tracking {
                     if tracking.active_button.is_some() {
-                        self.handle_dialog_button_tracking(bus);
+                        self.handle_dialog_button_tracking(cpu, bus);
                         return Some(Ok(()));
                     }
 
@@ -13015,6 +13151,7 @@ impl super::TrapDispatcher {
                                                             title: item.text.clone(),
                                                             is_default,
                                                             highlighted: true,
+                                                            mark: None,
                                                         },
                                                     );
                                                     self.record_modal_dialog_input_trace(
@@ -13043,6 +13180,40 @@ impl super::TrapDispatcher {
                                                         "start_flash",
                                                     );
                                                 }
+                                            }
+                                            // Startside's patch: a checkbox or radio button still held is tracked
+                                            // as a push button is, and returned only if released inside it.
+                                            DIALOG_ITEM_CHECKBOX | DIALOG_ITEM_RADIO
+                                                if self.input_state.mouse_button_pressed() =>
+                                            {
+                                                let screen_rect =
+                                                    Self::dialog_item_screen_rect(bounds, item.rect);
+                                                let mark = self.save_dialog_pixels(
+                                                    bus,
+                                                    Self::dialog_mark_screen_rect(screen_rect),
+                                                );
+                                                self.draw_dialog_mark_pressed(bus, screen_rect, base_type);
+                                                let t = self.dialog_tracking.as_mut().unwrap();
+                                                t.active_button =
+                                                    Some(super::dispatch::DialogButtonTrackingState {
+                                                        mouse_down: e.clone(),
+                                                        item_no: hit,
+                                                        rect: item.rect,
+                                                        title: item.text.clone(),
+                                                        is_default: false,
+                                                        highlighted: true,
+                                                        mark: Some(mark),
+                                                    });
+                                                self.record_modal_dialog_input_trace(
+                                                    "mouse_down",
+                                                    dialog_ptr,
+                                                    bounds,
+                                                    hit,
+                                                    Some(item.item_type),
+                                                    Some(true),
+                                                    "pending",
+                                                    "mark_tracking_started",
+                                                );
                                             }
                                             // Checkbox click: return item number immediately
                                             // The dialog stays on screen — the app toggles
