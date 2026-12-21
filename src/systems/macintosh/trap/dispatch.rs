@@ -1850,6 +1850,10 @@ pub struct TrapDispatcher {
     /// Guest-controlled runners default to `false`; explicit frontend policy
     /// may set it while leaving `fullscreen_locked` to model guest state.
     pub menu_bar_hidden: bool,
+    /// Startside's patch: false, the menu bar is drawn only when the guest asks
+    /// (DrawMenuBar, menu tracking), as on the real machine, where a game
+    /// drawing over it covers it; true (the default), redrawn every frame.
+    pub menu_bar_redrawn_each_frame: bool,
     /// Sound Manager state (channels, playback buffers).
     pub(crate) sound_manager: SharedProcessSoundManager,
     /// Menus loaded from MENU resources, in order of insertion
@@ -4006,6 +4010,7 @@ impl TrapDispatcher {
             menu_bar_policy: crate::runner::MenuBarPolicy::GuestControlled,
             initial_kiosk_guest_hide_observed: false,
             menu_bar_hidden: false,
+            menu_bar_redrawn_each_frame: true,
             sound_manager: SharedProcessSoundManager::default(),
             menus: Vec::new(),
             menu_tracking,
