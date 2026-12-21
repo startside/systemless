@@ -1121,11 +1121,115 @@ fn getnewcwindow_visible_custom_wdef_arms_wnew_wcalcrgns_then_wdraw_trampoline()
         "final callback should restore chExtra and pnLocHFrac"
     );
     assert_eq!(bus.read_long(draw_tramp + 62), window_ptr + 12);
-    assert_eq!(bus.read_word(draw_tramp + 66), 0x4E75);
+    // Startside's patch: then the caller's port is given back (SetPort, SetGDevice) before the RTS.
+    assert_eq!(bus.read_word(draw_tramp + 66), 0x2F3C);
+    assert_eq!(bus.read_word(draw_tramp + 72), 0xA873);
+    assert_eq!(bus.read_word(draw_tramp + 74), 0x2F3C);
+    assert_eq!(bus.read_word(draw_tramp + 80), 0xAA31);
+    assert_eq!(bus.read_word(draw_tramp + 82), 0x4E75);
     assert_eq!(
         *disp.current_port, disp.window_manager_cport,
         "wDraw should run in the color Window Manager port"
     );
+}
+
+/// Startside's patch: a WDEF call gives the caller's port back once it returns. SimCity calls DrawGrowIcon on
+/// its edit window (an application WDEF, wDrawGIcon) and reads its clicks in that port afterwards; left in the
+/// Window Manager port, half its tool palette and its scroll bars stopped answering.
+#[test]
+fn wdef_call_restores_the_callers_port_after_it_returns() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let proc_id = (200i16 << 4) | 3;
+    install_wind_resource(&mut disp, &mut bus, 600, (34, 2, 114, 473), proc_id, true, false, 0, b"");
+    install_wdef_resource(&mut disp, &mut bus, 200);
+    let sp = TEST_SP - 10;
+    cpu.write_reg(Register::A7, sp);
+    cpu.write_reg(Register::PC, 0x1234_5678);
+    bus.write_long(sp, 0);
+    bus.write_long(sp + 4, 0);
+    bus.write_word(sp + 8, 600);
+    bus.write_long(sp + 10, 0);
+    dispatch(&mut disp, 0x246, &mut cpu, &mut bus).unwrap().unwrap();
+    let window_ptr = bus.read_long(sp + 10);
+
+    // The application draws in its window, then calls DrawGrowIcon on it.
+    let gdevice = *disp.current_gdevice;
+    disp.set_current_port_state(&mut bus, &mut cpu, window_ptr, Some(gdevice));
+    cpu.write_reg(Register::A7, sp);
+    cpu.write_reg(Register::PC, 0x2000_0000);
+    assert!(disp.arm_window_def_grow_icon(&mut cpu, &mut bus, window_ptr));
+
+    let tramp = disp.window_def_trampoline;
+    assert_eq!(cpu.read_reg(Register::PC), tramp);
+    assert_eq!(*disp.current_port, disp.window_manager_cport, "the WDEF runs in the Window Manager port");
+    assert_eq!(bus.read_word(tramp + 22), super::super::TrapDispatcher::WDEF_WDRAW_GICON_MSG as u16);
+    // After the WDEF and the registers: grafVars put back (a color window), then SetPort(window), SetGDevice, RTS.
+    let mut at = tramp + 46;
+    if bus.read_word(at) == 0x23FC {
+        at += 20;
+    }
+    assert_eq!(bus.read_word(at), 0x2F3C, "MOVE.L #port,-(SP)");
+    assert_eq!(bus.read_long(at + 2), window_ptr, "the caller's port");
+    assert_eq!(bus.read_word(at + 6), 0xA873, "_SetPort");
+    if gdevice != 0 {
+        assert_eq!(bus.read_word(at + 8), 0x2F3C);
+        assert_eq!(bus.read_long(at + 10), gdevice);
+        assert_eq!(bus.read_word(at + 14), 0xAA31, "_SetGDevice");
+        at += 8;
+    }
+    assert_eq!(bus.read_word(at + 8), 0x4E75, "RTS to the trap's caller");
+    assert!(at + 10 <= tramp + super::super::TrapDispatcher::WDEF_TRAMPOLINE_SIZE);
+}
+
+/// Startside's patch: SizeWindow on a window with the application's own WDEF keeps the WDEF's frame (its
+/// regions grow by the size change, the frame above the content kept) and has the WDEF recompute and redraw it
+/// (wCalcRgns, then wDraw). SimCity's edit window lost its title bar and info bar when resized.
+#[test]
+fn sizewindow_on_an_application_wdef_window_keeps_its_frame_and_redraws_it() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let proc_id = (200i16 << 4) | 3;
+    install_wind_resource(&mut disp, &mut bus, 600, (60, 16, 300, 480), proc_id, true, false, 0, b"");
+    let wdef_proc = install_wdef_resource(&mut disp, &mut bus, 200);
+    let sp = TEST_SP - 10;
+    cpu.write_reg(Register::A7, sp);
+    cpu.write_reg(Register::PC, 0x1234_5678);
+    bus.write_long(sp, 0);
+    bus.write_long(sp + 4, 0);
+    bus.write_word(sp + 8, 600);
+    bus.write_long(sp + 10, 0);
+    dispatch(&mut disp, 0x246, &mut cpu, &mut bus).unwrap().unwrap();
+    let window = bus.read_long(sp + 10);
+
+    // As the WDEF's wCalcRgns left them: a frame 30 pixels taller than the content, 2 wider each side.
+    let struc = bus.read_long(window + super::super::TrapDispatcher::WINDOW_STRUC_RGN_OFFSET);
+    let cont = bus.read_long(window + super::super::TrapDispatcher::WINDOW_CONT_RGN_OFFSET);
+    super::super::TrapDispatcher::write_region_handle_rect(&mut bus, struc, Some((30, 14, 302, 482)));
+    super::super::TrapDispatcher::write_region_handle_rect(&mut bus, cont, Some((60, 16, 300, 480)));
+
+    // SizeWindow(window, 300, 200, TRUE): 164 narrower, 40 shorter.
+    let sp = TEST_SP - 10;
+    cpu.write_reg(Register::A7, sp);
+    cpu.write_reg(Register::PC, 0x2000_0000);
+    bus.write_byte(sp, 1);
+    bus.write_word(sp + 2, 200);
+    bus.write_word(sp + 4, 300);
+    bus.write_long(sp + 6, window);
+    dispatch(&mut disp, 0x11D, &mut cpu, &mut bus).unwrap().unwrap();
+
+    assert_eq!(
+        super::super::TrapDispatcher::region_handle_rect(&bus, struc),
+        Some((30, 14, 262, 318)),
+        "the frame keeps its title bar above the content"
+    );
+    assert_eq!(super::super::TrapDispatcher::region_handle_rect(&bus, cont), Some((60, 16, 260, 316)));
+    let tramp = disp.window_def_trampoline;
+    assert_eq!(cpu.read_reg(Register::PC), tramp, "the WDEF is called once the trap returns");
+    assert_eq!(bus.read_long(tramp + 32), wdef_proc);
+    assert_eq!(bus.read_word(tramp + 22), super::super::TrapDispatcher::WDEF_WCALC_RGNS_MSG as u16);
+    assert_eq!(bus.read_word(tramp + 46), 0x4EF9, "then wDraw");
+    let draw = bus.read_long(tramp + 48);
+    assert_eq!(bus.read_word(draw + 22), super::super::TrapDispatcher::WDEF_WDRAW_MSG as u16);
+    assert_eq!(bus.read_long(sp + 6), 0x2000_0000, "and returns to SizeWindow's caller");
 }
 
 // ---------------------------------------------------------------
@@ -7608,6 +7712,61 @@ fn trackgoaway_unhighlights_and_returns_false_after_dragging_out() {
         .unwrap()
         .unwrap();
     assert_eq!(cpu.read_reg(Register::A7), sp + 8);
+    assert_eq!(bus.read_word(sp + 8), 0);
+}
+
+// Startside's patch: TrackGoAway follows the live mouse, not thePt (SimCity 1.11 pushes a pointer there).
+fn trackgoaway_test_window(disp: &mut super::super::TrapDispatcher, cpu: &mut super::super::test_helpers::MockCpu, bus: &mut crate::memory::MacMemoryBus) -> u32 {
+    bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+    let window = bus.alloc(256);
+    disp.init_cgraf_window(bus, cpu, window, disp.screen_mode.0, 100, 100, 260, 360, "Document", 0, true, false, true, 0);
+    disp.front_window = window;
+    disp.window_list.replace(vec![window]);
+    bus.write_byte(window + super::super::TrapDispatcher::WINDOW_HILITED_OFFSET, 0xFF);
+    window
+}
+
+#[test]
+fn trackgoaway_ignores_a_garbage_point_and_tracks_the_live_mouse() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let window = trackgoaway_test_window(&mut disp, &mut cpu, &mut bus);
+    let sp = TEST_SP - 8;
+    cpu.write_reg(Register::A7, sp);
+    bus.write_long(sp, 0x0011_ED7E); // a pointer where the Point goes
+    bus.write_long(sp + 4, window);
+    disp.push_mouse_down(85, 105);
+    disp.event_queue.pop_front();
+    dispatch(&mut disp, 0x11E, &mut cpu, &mut bus).unwrap().unwrap();
+    assert!(disp.go_away_tracking.is_some());
+    disp.push_mouse_up(85, 105);
+    dispatch(&mut disp, 0x11E, &mut cpu, &mut bus).unwrap().unwrap();
+    assert_eq!(cpu.read_reg(Register::A7), sp + 8);
+    assert_eq!(bus.read_word(sp + 8), 0x0100);
+}
+
+#[test]
+fn trackgoaway_after_release_answers_by_the_mouse_position() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let window = trackgoaway_test_window(&mut disp, &mut cpu, &mut bus);
+    let sp = TEST_SP - 8;
+    disp.push_mouse_down(85, 105);
+    disp.event_queue.pop_front();
+    disp.push_mouse_up(85, 105);
+    cpu.write_reg(Register::A7, sp);
+    bus.write_word(sp, 85);
+    bus.write_word(sp + 2, 105);
+    bus.write_long(sp + 4, window);
+    dispatch(&mut disp, 0x11E, &mut cpu, &mut bus).unwrap().unwrap();
+    assert!(disp.go_away_tracking.is_none());
+    assert_eq!(cpu.read_reg(Register::A7), sp + 8);
+    assert_eq!(bus.read_word(sp + 8), 0x0100);
+    assert!(disp.event_queue.iter().all(|event| event.what != 2));
+
+    // Released away from the box: FALSE.
+    disp.set_mouse_position(130, 200);
+    cpu.write_reg(Register::A7, sp);
+    bus.write_long(sp + 4, window);
+    dispatch(&mut disp, 0x11E, &mut cpu, &mut bus).unwrap().unwrap();
     assert_eq!(bus.read_word(sp + 8), 0);
 }
 
