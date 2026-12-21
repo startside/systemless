@@ -1359,13 +1359,28 @@ impl super::TrapDispatcher {
         )
     }
 
+    /// Startside's patch: whether the menu bar's rows stay out of a window's
+    /// visRgn. Always when the embedder asks (`menu_bar_clips_windows`, the
+    /// default); else only once the application has drawn its menu bar:
+    /// MacPaint 1.3's window covers the whole screen and its updates fill it,
+    /// while a game that never calls DrawMenuBar (Tetris) draws its window
+    /// from the top row.
+    fn menu_bar_keeps_windows_out(&self) -> bool {
+        self.menu_bar_clips_windows || self.menu_bar_drawn_by_guest
+    }
+
     fn window_structure_global_rect_for_content(
         &self,
         bus: &MacMemoryBus,
         content_rect: (i16, i16, i16, i16),
     ) -> (i16, i16, i16, i16) {
         let mbar_h = bus.read_word(crate::memory::globals::addr::MBAR_HEIGHT) as i16;
-        let title_top = if self.menu_bar_hidden {
+        let title_top = if !self.menu_bar_clips_windows {
+            // Startside's patch: the frame where it falls, above the screen
+            // for a window whose content starts at its top (Tetris), not a
+            // line drawn under the menu bar.
+            content_rect.0.saturating_sub(19)
+        } else if self.menu_bar_hidden {
             content_rect.0.saturating_sub(19).max(0)
         } else {
             content_rect.0.saturating_sub(19).max(mbar_h)
@@ -2725,7 +2740,7 @@ impl super::TrapDispatcher {
             && window_left <= 0
             && window_bottom >= screen_height as i16
             && window_right >= screen_width as i16;
-        if mbar_h > 0 && !self.menu_bar_hidden && !exact_fullscreen_plain {
+        if mbar_h > 0 && !self.menu_bar_hidden && !exact_fullscreen_plain && self.menu_bar_keeps_windows_out() {
             if let Some((top, left, bottom, right)) = Self::region_handle_rect(bus, vis_handle) {
                 if top < mbar_h {
                     let clipped = (top.max(mbar_h), left, bottom, right);
@@ -3648,7 +3663,7 @@ impl super::TrapDispatcher {
         // Inside Macintosh Volume V, V-245
         // In local coordinates, the menu bar is at y = mbar_h - wind_top.
         let mbar_h = bus.read_word(crate::memory::globals::addr::MBAR_HEIGHT) as i16;
-        let vis_top_local = mbar_h.saturating_sub(wind_top).max(0);
+        let vis_top_local = if self.menu_bar_keeps_windows_out() { mbar_h.saturating_sub(wind_top).max(0) } else { 0 };
         let mut content_rect = (vis_top_local, 0, port_height, port_width);
         // The menu-bar exclusion is a property of visRgn, not of the window's
         // content region, so the Window-Manager regions start from the whole
@@ -4739,31 +4754,12 @@ impl super::TrapDispatcher {
                     let foreground = self.save_pixels_above_window(bus, the_window);
                     // Erase the window's chrome area BEFORE clearing
                     // visible so the screen doesn't retain stale chrome.
-                    let (wind_top, wind_left, wind_bottom, wind_right) = {
-                        let port_version = bus.read_word(the_window + 6);
-                        let (pmap_top, pmap_left) = if (port_version & 0xC000) == 0xC000 {
-                            let pm_handle = bus.read_long(the_window + 2);
-                            let pm_ptr = bus.read_long(pm_handle);
-                            (
-                                bus.read_word(pm_ptr + 6) as i16,
-                                bus.read_word(pm_ptr + 8) as i16,
-                            )
-                        } else {
-                            (
-                                bus.read_word(the_window + 8) as i16,
-                                bus.read_word(the_window + 10) as i16,
-                            )
-                        };
-                        // wrapping ops match 68k Mac OS i16 wrap-
-                        // around (avoids debug-build panic on
-                        // ports with bounds.topLeft = i16::MIN or
-                        // span exceeding i16 range).
-                        let wt = pmap_top.wrapping_neg();
-                        let wl = pmap_left.wrapping_neg();
-                        let pb = bus.read_word(the_window + 20) as i16;
-                        let pr = bus.read_word(the_window + 22) as i16;
-                        (wt, wl, wt.wrapping_add(pb), wl.wrapping_add(pr))
-                    };
+                    // The port rectangle in global coordinates: its own
+                    // origin counts, an application may have moved it with
+                    // SetOrigin (MacPaint's document window follows the
+                    // page's scroll position).
+                    let (wind_top, wind_left, wind_bottom, wind_right) =
+                        self.window_global_port_rect(bus, the_window);
                     bus.write_byte(the_window + Self::WINDOW_VISIBLE_OFFSET, 0x00);
                     self.set_window_vis_from_content(bus, the_window, false);
                     self.clear_queued_update_events(the_window);
