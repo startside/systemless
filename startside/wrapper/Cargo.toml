@@ -1,0 +1,20 @@
+[package]
+name = "startside-mac"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Startside's thin browser wrapper over Systemless's MacintoshSession (GPL-3.0-or-later, as Systemless)."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+systemless = { path = "../..", default-features = false }
+wasm-bindgen = "=0.2.129"
+
+[profile.release]
+opt-level = 3
+lto = true
+
+# A workspace of its own: not a member of Systemless's.
+[workspace]
