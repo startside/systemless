@@ -16,7 +16,7 @@ use crate::quickdraw::text::{
     get_font_metrics, get_glyph, get_glyph_italic, get_underline_thickness, QuickDrawTextStyle,
 };
 use crate::ui_theme::{
-    render_scrollbar_bitmap, CaretState, ControlKind, ControlState, DialogFrameKind,
+    render_scrollbar_bitmap_at, CaretState, ControlKind, ControlState, DialogFrameKind,
     DialogFrameState, MenuBarState, MenuDropdownState, MenuItemState, MenuTitleState, Rgb8,
     TextFieldState, TextSelectionState, ThemeBitmap, ThemeDrawCtx, ThemeRect, UiThemeId,
 };
@@ -411,14 +411,18 @@ impl super::TrapDispatcher {
         if width <= 0 || height <= 0 {
             return true;
         }
-        let bitmap = render_scrollbar_bitmap(
+        // Startside's patch: drawn knowing where it lands, so its gray lines up with the screen's pattern grid.
+        let bitmap = render_scrollbar_bitmap_at(
             self.ui_theme_id(),
+            top,
+            left,
             width,
             height,
             value,
             min,
             max,
             hilite,
+            self.screen_mode.4 == 1,
         );
         // Classic 68K keeps the outer frame black but dims the arrows and
         // dividers when scrolling is unavailable. State 254 has a blank track.
@@ -2715,6 +2719,12 @@ impl super::TrapDispatcher {
                     .iter()
                     .map(move |tracking| frame_rect(tracking.bounds)),
             )
+            // Startside's patch: the folder pop-up's menu, with its shadow, may reach past the
+            // dialog.
+            .chain(self.standard_file_popup.iter().map(|menu| {
+                let (top, left, bottom, right) = menu.rect;
+                (top, left, bottom.saturating_add(1), right.saturating_add(1))
+            }))
             .chain(self.external_host_overlay_rects.iter().copied())
     }
 
@@ -9608,6 +9618,26 @@ mod redraw_chrome_tests {
             bus.read_byte(desktop_probe),
             0x7E,
             "unowned desktop pixels must still be restored"
+        );
+
+        // The folder pop-up's menu reaching past the dialog is kept too.
+        disp.standard_file_popup = Some(super::super::dispatch::StandardFilePopupMenu {
+            items: vec![(
+                "Disk".to_string(),
+                2,
+                super::super::dispatch::StandardFilePopupIcon::Disk,
+            )],
+            rect: (150, 400, 168, 520),
+            highlighted: None,
+            saved: SavedPixels::default(),
+        });
+        bus.fill_bytes(screen_base, row_bytes * u32::from(screen_h), 0x7E);
+        let menu_probe = screen_base + 160 * row_bytes + 510;
+        disp.redraw_chrome(&mut bus);
+        assert_eq!(
+            bus.read_byte(menu_probe),
+            0x7E,
+            "the folder pop-up's menu outside the dialog must remain visible"
         );
     }
 
