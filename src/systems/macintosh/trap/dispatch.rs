@@ -1940,6 +1940,10 @@ pub struct TrapDispatcher {
     pub(crate) legacy_sound_driver_channel: Option<u32>,
     /// Stable, driver-owned ICN# and Pascal device name for virtual disks.
     pub(crate) disk_driver_icon: Option<u32>,
+    /// Asynchronous writes to the Sound Driver, oldest first: the first plays,
+    /// the others wait their turn in the driver's I/O queue (Startside's patch).
+    pub(crate) legacy_sound_driver_requests:
+        VecDeque<super::sound::LegacySoundDriverRequest>,
     /// Process-owned refnums whose access paths grant write permission.
     /// Files 1992, pp. 2-7--2-8 and 2-121 defines permission as access-path
     /// state and `wrPermErr` (-61) for writes through a read-only path.
@@ -4513,6 +4517,7 @@ impl TrapDispatcher {
             synthetic_drivers: HashMap::default(),
             legacy_sound_driver_channel: None,
             disk_driver_icon: None,
+            legacy_sound_driver_requests: VecDeque::new(),
             write_refnums,
             file_positions,
             recent_file_read: None,
