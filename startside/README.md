@@ -19,10 +19,15 @@ wasm-opt -O3 --strip-debug --strip-producers target/web/startside_mac_bg.wasm -o
 
 The empty `RUSTFLAGS` leaves out the flags in Systemless's `.cargo/config.toml` (SIMD, a 4 MB stack), as Startside's
 build does. This gives `startside_mac_bg.wasm` and its glue, `target/web/startside_mac.js`, which is all the core is:
-Apple's fonts and the software a person runs are not part of it. Built this way on macOS (arm64) on December 24, 2026,
-they had these SHA-256 checksums:
+Apple's fonts and the software a person runs are not part of it.
+
+Build it from the branch `startside`, which merges the wrapper (`startside-wrapper`) with each collection of Startside's
+patches (`startside-<name>`); on its own branch the wrapper sits on Systemless alone. From `startside` on Systemless
+0.148.0, on macOS (arm64), December 24, 2026, the files had these SHA-256 checksums:
 
 ```
-91227fbcfc239360e5b373c236597c751c1a4765c9ad98c94f184f4d7b28d08c  startside_mac_bg.wasm
+2f06f5d7bc34268bcbda9cff1988fb5797b66f102496155ae99006d998c54676  startside_mac_bg.wasm
 b1d7a5737a3be4a0a70e0c4cfb323606179c6d5eed91cce01697bf9da43b33d0  startside_mac.js
 ```
+
+The first core shipped, on Systemless 0.146.0, is the tag `retroside-mac-2026-12-24`.
